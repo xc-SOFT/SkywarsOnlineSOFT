@@ -1,14 +1,111 @@
+// ==UserScript==
+// @name         Yandex Games FPS and Ping
+// @namespace    YandexGamesFPSandPING
+// @version      3.1
+// @description  Yandex Games FPS, Ping, Zoom страницы, Menu
+// @match        *://*/*
+// @allFrames    true
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
+
 (function () {
     'use strict';
 
-    if (window.top === window.self) return;
+    const IS_TOP = window.top === window.self;
+
+    // ===== РЕЖИМ 1: ГЛАВНОЕ ОКНО (страница Яндекс Игр) =====
+    if (IS_TOP) {
+        let referrer;
+        try {
+            referrer = new URL(location.href);
+        } catch (e) {
+            return;
+        }
+
+        const isYandexGames =
+            (referrer.hostname === 'yandex.ru' ||
+             referrer.hostname.endsWith('.yandex.ru') ||
+             referrer.hostname === 'yandex.com' ||
+             referrer.hostname.endsWith('.yandex.com')) &&
+            referrer.pathname.startsWith('/games/');
+
+        if (!isYandexGames) return;
+
+        if (window.__PAGE_ZOOM_LOADED__) return;
+        window.__PAGE_ZOOM_LOADED__ = true;
+
+        const ZOOM_KEY = 'Backquote'; // Ё
+        const ZOOM = { max: 2.0, min: 1.0, speed: 10.0, returnSpeed: 12.0 };
+        let target = 1.0;
+        let current = 1.0;
+        let raf = null;
+
+        function apply(z) {
+            // Масштабируем весь документ страницы Яндекс Игр
+            const root = document.documentElement;
+            root.style.transition = 'none';
+            root.style.transformOrigin = 'center center';
+            root.style.transform = `scale(${z})`;
+            root.style.willChange = 'transform';
+            root.style.overflow = 'hidden';
+        }
+
+        function loop() {
+            const diff = target - current;
+            if (Math.abs(diff) > 0.001) {
+                const speed = diff > 0 ? ZOOM.speed : ZOOM.returnSpeed;
+                current += diff * Math.min(1, speed * 0.016);
+                apply(current);
+                raf = requestAnimationFrame(loop);
+            } else {
+                current = target;
+                apply(current);
+                raf = null;
+            }
+        }
+
+        window.addEventListener('keydown', e => {
+            if (e.code === ZOOM_KEY) {
+                e.preventDefault();
+                target = ZOOM.max;
+                if (!raf) loop();
+            }
+        }, true);
+
+        window.addEventListener('keyup', e => {
+            if (e.code === ZOOM_KEY) {
+                target = ZOOM.min;
+            }
+        }, true);
+
+        return;
+    }
+
+    // ===== РЕЖИМ 2: IFRAME (игра) — только FPS/Ping/Menu =====
+    let referrer;
+    try {
+        referrer = new URL(document.referrer);
+    } catch (e) {
+        return;
+    }
+
+    const allowedHost =
+        referrer.hostname === 'yandex.ru' ||
+        referrer.hostname.endsWith('.yandex.ru') ||
+        referrer.hostname === 'yandex.com' ||
+        referrer.hostname.endsWith('.yandex.com');
+
+    if (!allowedHost || !referrer.pathname.startsWith('/games/')) return;
+
+    if (window.__FPS_PING_LOADED__) return;
+    window.__FPS_PING_LOADED__ = true;
 
     const config = {
         keys: {
             fps: 'Numpad3',
             ping: 'Numpad2',
-            menu: 'Numpad8',
-            zoom: 'Backquote'
+            menu: 'Numpad8'
         },
         state: {
             showFps: true,
@@ -19,18 +116,6 @@
             message: ''
         }
     };
-
-    const ZOOM = {
-        max: 2.5,
-        min: 1.0,
-        speed: 10.0,
-        returnSpeed: 12.0
-    };
-
-    let zoomTarget = 1.0;
-    let zoomCurrent = 1.0;
-    let zoomRaf = null;
-    let zoomCanvas = null;
 
     const MENU_WIDTH = 280;
     const MENU_HEIGHT = 190;
@@ -50,7 +135,6 @@
         startPingLoop(pingBox);
 
         window.addEventListener('keydown', e => handleKeyPress(e), true);
-        window.addEventListener('keyup', e => handleKeyRelease(e), true);
 
         updateVisibility();
     }
@@ -208,7 +292,6 @@
             createKeyRow(content, 'Отображение FPS', 'fps');
             createKeyRow(content, 'Отображение PING', 'ping');
             createKeyRow(content, 'Открыть Меню', 'menu');
-            createKeyRow(content, 'Приближение (удерж.)', 'zoom');
         }
     }
 
@@ -323,70 +406,6 @@
         }
     }
 
-    // ===== ЗУМ ОКНА ИГРЫ =====
-    function getGameCanvas() {
-        const canvases = [...document.querySelectorAll('canvas')];
-        if (!canvases.length) return null;
-
-        let best = canvases[0];
-        let bestArea = 0;
-
-        for (const c of canvases) {
-            const r = c.getBoundingClientRect();
-            const area = r.width * r.height;
-            if (area > bestArea) {
-                bestArea = area;
-                best = c;
-            }
-        }
-
-        return best;
-    }
-
-    function startZoom() {
-        zoomTarget = ZOOM.max;
-        if (!zoomRaf) {
-            zoomCanvas = getGameCanvas();
-            zoomLoop();
-        }
-    }
-
-    function stopZoom() {
-        zoomTarget = ZOOM.min;
-    }
-
-    function zoomLoop() {
-        const diff = zoomTarget - zoomCurrent;
-
-        if (Math.abs(diff) > 0.001) {
-            const speed = diff > 0 ? ZOOM.speed : ZOOM.returnSpeed;
-            zoomCurrent += diff * Math.min(1, speed * 0.016);
-            applyZoom(zoomCurrent);
-            zoomRaf = requestAnimationFrame(zoomLoop);
-        } else {
-            zoomCurrent = zoomTarget;
-            applyZoom(zoomCurrent);
-            zoomRaf = null;
-        }
-    }
-
-    function applyZoom(z) {
-        if (!zoomCanvas || !zoomCanvas.isConnected) {
-            zoomCanvas = getGameCanvas();
-        }
-        if (!zoomCanvas) return;
-
-        if (!zoomCanvas.dataset.zoomPrepared) {
-            zoomCanvas.dataset.zoomPrepared = '1';
-            zoomCanvas.style.transformOrigin = 'center center';
-            zoomCanvas.style.willChange = 'transform';
-            zoomCanvas.style.transition = 'none';
-        }
-
-        zoomCanvas.style.transform = `scale(${z})`;
-    }
-
-    // ===== ОБРАБОТКА КЛАВИШ =====
     function handleKeyPress(e) {
         if (config.state.waitingForInput) {
             if (e.code === 'Escape') {
@@ -460,18 +479,9 @@
         } else if (e.code === config.keys.menu) {
             e.preventDefault();
             toggleMenu();
-        } else if (e.code === config.keys.zoom) {
-            e.preventDefault();
-            startZoom();
         } else if (e.code === 'Escape' && config.state.menuOpen) {
             e.preventDefault();
             toggleMenu();
-        }
-    }
-
-    function handleKeyRelease(e) {
-        if (e.code === config.keys.zoom) {
-            stopZoom();
         }
     }
 
