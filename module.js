@@ -1,99 +1,7 @@
-// ==UserScript==
-// @name         Yandex Games FPS and Ping
-// @namespace    YandexGamesFPSandPING
-// @version      3.3
-// @description  Yandex Games FPS, Ping, Zoom страницы, Menu
-// @match        *://*/*
-// @allFrames    true
-// @grant        none
-// @run-at       document-idle
-// ==/UserScript==
-
 (function () {
     'use strict';
 
-    const IS_TOP = window.top === window.self;
-
-    // ===== РЕЖИМ 1: ГЛАВНОЕ ОКНО — zoom страницы =====
-    if (IS_TOP) {
-        let url;
-        try {
-            url = new URL(location.href);
-        } catch (e) {
-            return;
-        }
-
-        const isYandexGames =
-            (url.hostname === 'yandex.ru' ||
-             url.hostname.endsWith('.yandex.ru') ||
-             url.hostname === 'yandex.com' ||
-             url.hostname.endsWith('.yandex.com')) &&
-            url.pathname.startsWith('/games/');
-
-        if (!isYandexGames) return;
-
-        if (window.__PAGE_ZOOM_LOADED__) return;
-        window.__PAGE_ZOOM_LOADED__ = true;
-
-        const ZOOM_KEY = 'Backquote';
-        const ZOOM = { max: 1.5, min: 1.0, speed: 8.0, returnSpeed: 10.0 };
-        let target = 1.0;
-        let current = 1.0;
-        let raf = null;
-
-        function apply(z) {
-            document.documentElement.style.zoom = z;
-        }
-
-        function loop() {
-            const diff = target - current;
-            if (Math.abs(diff) > 0.001) {
-                const speed = diff > 0 ? ZOOM.speed : ZOOM.returnSpeed;
-                current += diff * Math.min(1, speed * 0.016);
-                apply(current);
-                raf = requestAnimationFrame(loop);
-            } else {
-                current = target;
-                apply(current);
-                raf = null;
-            }
-        }
-
-        window.addEventListener('keydown', e => {
-            if (e.code === ZOOM_KEY) {
-                e.preventDefault();
-                target = ZOOM.max;
-                if (!raf) loop();
-            }
-        }, true);
-
-        window.addEventListener('keyup', e => {
-            if (e.code === ZOOM_KEY) {
-                target = ZOOM.min;
-            }
-        }, true);
-
-        return;
-    }
-
-    // ===== РЕЖИМ 2: IFRAME — FPS/Ping/Menu =====
-    let referrer;
-    try {
-        referrer = new URL(document.referrer);
-    } catch (e) {
-        return;
-    }
-
-    const allowedHost =
-        referrer.hostname === 'yandex.ru' ||
-        referrer.hostname.endsWith('.yandex.ru') ||
-        referrer.hostname === 'yandex.com' ||
-        referrer.hostname.endsWith('.yandex.com');
-
-    if (!allowedHost || !referrer.pathname.startsWith('/games/')) return;
-
-    if (window.__FPS_PING_LOADED__) return;
-    window.__FPS_PING_LOADED__ = true;
+    if (window.top === window.self) return;
 
     const config = {
         keys: {
@@ -128,7 +36,9 @@
         startFpsLoop(fpsBox);
         startPingLoop(pingBox);
 
-        window.addEventListener('keydown', e => handleKeyPress(e), true);
+        window.addEventListener('keydown', e => {
+            handleKeyPress(e);
+        }, true);
 
         updateVisibility();
     }
@@ -241,8 +151,13 @@
 
         menuElement.append(tabs, content);
 
-        tabs.querySelector('#t-main').onclick = () => switchTab('main');
-        tabs.querySelector('#t-keys').onclick = () => switchTab('keys');
+        tabs.querySelector('#t-main').onclick = () => {
+            switchTab('main');
+        };
+
+        tabs.querySelector('#t-keys').onclick = () => {
+            switchTab('keys');
+        };
 
         return menuElement;
     }
@@ -289,6 +204,8 @@
         }
     }
 
+    // Единая функция переключения FPS и Ping
+    // Используется и меню, и горячими клавишами
     function toggleFeature(type) {
         if (type === 'fps') {
             config.state.showFps = !config.state.showFps;
@@ -328,8 +245,13 @@
 
         btn.textContent = text;
 
-        btn.onmouseenter = () => { btn.style.background = '#333'; };
-        btn.onmouseleave = () => { btn.style.background = '#222'; };
+        btn.onmouseenter = () => {
+            btn.style.background = '#333';
+        };
+
+        btn.onmouseleave = () => {
+            btn.style.background = '#222';
+        };
 
         btn.onclick = action;
         parent.appendChild(btn);
@@ -395,6 +317,7 @@
         if (fpsBox) {
             fpsBox.style.display = config.state.showFps ? 'block' : 'none';
         }
+
         if (pingBox) {
             pingBox.style.display = config.state.showPing ? 'block' : 'none';
         }
@@ -402,6 +325,8 @@
 
     function handleKeyPress(e) {
         if (config.state.waitingForInput) {
+
+            // Escape отменяет переназначение
             if (e.code === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
@@ -409,10 +334,12 @@
 
                 config.state.waitingForInput = null;
                 config.state.message = '';
+
                 render();
                 return;
             }
 
+            // Клавиша меню закрывает меню во время переназначения
             if (
                 e.code === config.keys.menu &&
                 config.state.waitingForInput !== 'menu'
@@ -439,12 +366,7 @@
             const target = config.state.waitingForInput;
             const newKey = e.code;
 
-            if (newKey === 'Escape') {
-                config.state.message = 'ЗАПРЕЩЕНО';
-                render();
-                return;
-            }
-
+            // Проверяем, занята ли клавиша
             const conflict = Object.entries(config.keys).some(
                 ([action, value]) => action !== target && value === newKey
             );
@@ -455,6 +377,7 @@
                 return;
             }
 
+            // Назначаем только свободную клавишу
             config.keys[target] = newKey;
 
             config.state.waitingForInput = null;
@@ -464,15 +387,20 @@
             return;
         }
 
+        // Горячие клавиши используют ту же функцию,
+        // что и кнопки в меню
         if (e.code === config.keys.fps) {
             e.preventDefault();
             toggleFeature('fps');
+
         } else if (e.code === config.keys.ping) {
             e.preventDefault();
             toggleFeature('ping');
+
         } else if (e.code === config.keys.menu) {
             e.preventDefault();
             toggleMenu();
+
         } else if (e.code === 'Escape' && config.state.menuOpen) {
             e.preventDefault();
             toggleMenu();
