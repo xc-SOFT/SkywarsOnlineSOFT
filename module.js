@@ -7,15 +7,21 @@
         keys: {
             fps: 'Numpad3',
             ping: 'Numpad2',
-            menu: 'Numpad8'
+            menu: 'Numpad8',
+            kills: 'Numpad1'
         },
         state: {
             showFps: true,
             showPing: true,
+            showKills: true,
             menuOpen: false,
             currentTab: 'main',
             waitingForInput: null,
-            message: ''
+            message: '',
+            
+            // Состояние игры
+            kills: 0,
+            matchState: 'unknown' // 'unknown' | 'lobby' | 'game'
         }
     };
 
@@ -27,20 +33,29 @@
 
     let fpsBox;
     let pingBox;
+    let killsBox;
     let menu;
 
     let pingTimer = null;
     let pingAbort = null;
 
+    // Оригинальные методы консоли
+    let origLog = null;
+    let origWarn = null;
+    let origInfo = null;
+
     function init() {
-        fpsBox = createOverlay('FPS: --', 'left', 'hud-fps');
-        pingBox = createOverlay('Ping: -- ms', 'right', 'hud-ping');
+        // Создаем HUD
+        fpsBox = createOverlay('FPS: --', 'left', 'hud-fps', '6px');
+        killsBox = createOverlay('Kills: 0 [--]', 'left', 'hud-kills', '30px');
+        pingBox = createOverlay('Ping: -- ms', 'right', 'hud-ping', '6px');
         menu = createMenu();
 
-        (document.body || document.documentElement).append(fpsBox, pingBox, menu);
+        (document.body || document.documentElement).append(fpsBox, killsBox, pingBox, menu);
 
         startFpsLoop(fpsBox);
         startPingLoop(pingBox);
+        startConsoleSniffer();
 
         window.addEventListener('keydown', e => {
             handleKeyPress(e);
@@ -61,16 +76,21 @@
             pingAbort.abort();
             pingAbort = null;
         }
+
+        // Восстанавливаем оригинальные методы консоли
+        if (origLog) { console.log = origLog; origLog = null; }
+        if (origWarn) { console.warn = origWarn; origWarn = null; }
+        if (origInfo) { console.info = origInfo; origInfo = null; }
     }
 
-    function createOverlay(text, side, id) {
+    function createOverlay(text, side, id, top) {
         const el = document.createElement('div');
         el.id = id;
         el.textContent = text;
 
         Object.assign(el.style, {
             position: 'fixed',
-            top: '6px',
+            top: top,
             [side]: '8px',
             zIndex: '999999',
             color: '#ffffff',
@@ -87,6 +107,85 @@
         return el;
     }
 
+    // ==========================================
+    // ПЕРЕХВАТ КОНСОЛИ
+    // ==========================================
+    function startConsoleSniffer() {
+        origLog = console.log;
+        origWarn = console.warn;
+        origInfo = console.info;
+
+        const wrapper = (origFn) => {
+            return function (...args) {
+                // Вызываем оригинальный метод, чтобы консоль браузера не ломалась
+                if (origFn) origFn.apply(console, args);
+
+                // Формируем строку для парсинга
+                const msg = args
+                    .map(a => (typeof a === 'string' ? a : JSON.stringify(a)))
+                    .join(' ');
+
+                processConsoleMessage(msg);
+            };
+        };
+
+        console.log = wrapper(origLog);
+        console.warn = wrapper(origWarn);
+        console.info = wrapper(origInfo);
+    }
+
+    function processConsoleMessage(msg) {
+        // 1. Начало игры (автоматический сброс счетчика)
+        if (msg.includes('Starting game')) {
+            config.state.matchState = 'game';
+            config.state.kills = 0;
+            updateKillsHUD();
+            return;
+        }
+
+        // 2. Лобби
+        if (msg.includes('LobbyScene')) {
+            config.state.matchState = 'lobby';
+            updateKillsHUD();
+            return;
+        }
+
+        // 3. Выход из катки
+        if (msg.includes('MainScene')) {
+            config.state.matchState = 'unknown'; // или 'lobby'
+            updateKillsHUD();
+            return;
+        }
+
+        // 4. Жесткий парсинг киллов "Add 2"
+        // Ищем строго начало строки или пробел, затем "Add", пробел(ы) и число.
+        const killMatch = msg.match(/(?:^|\s)Add\s+(\d+)(?:$|\s)/);
+        
+        if (killMatch) {
+            // Считаем киллы ТОЛЬКО если мы в катке (защита от ложных срабатываний)
+            if (config.state.matchState === 'game') {
+                const amount = parseInt(killMatch[1], 10);
+                if (!isNaN(amount)) {
+                    config.state.kills += amount;
+                    updateKillsHUD();
+                }
+            }
+        }
+    }
+
+    function updateKillsHUD() {
+        if (!killsBox) return;
+        
+        let stateStr = '--';
+        if (config.state.matchState === 'lobby') stateStr = 'Лобби';
+        else if (config.state.matchState === 'game') stateStr = 'Катка';
+
+        killsBox.textContent = `Kills: ${config.state.kills} [${stateStr}]`;
+    }
+
+    // ==========================================
+    // МЕНЮ
+    // ==========================================
     function createMenu() {
         const menuElement = document.createElement('div');
 
@@ -177,13 +276,8 @@
 
         menuElement.append(tabs, content);
 
-        tabMain.onclick = () => {
-            switchTab('main');
-        };
-
-        tabKeys.onclick = () => {
-            switchTab('keys');
-        };
+        tabMain.onclick = () => { switchTab('main'); };
+        tabKeys.onclick = () => { switchTab('keys'); };
 
         return menuElement;
     }
@@ -210,74 +304,37 @@
         content.replaceChildren();
 
         if (config.state.currentTab === 'main') {
-            createButton(
-                content,
-                `FPS: ${config.state.showFps ? '[ВКЛ]' : '[ВЫКЛ]'}`,
-                () => toggleFeature('fps'),
-                63
-            );
-
-            createButton(
-                content,
-                `Пинг: ${config.state.showPing ? '[ВКЛ]' : '[ВЫКЛ]'}`,
-                () => toggleFeature('ping'),
-                63
-            );
-
+            createButton(content, `FPS: ${config.state.showFps ? '[ВКЛ]' : '[ВЫКЛ]'}`, () => toggleFeature('fps'), 46);
+            createButton(content, `Пинг: ${config.state.showPing ? '[ВКЛ]' : '[ВЫКЛ]'}`, () => toggleFeature('ping'), 46);
+            createButton(content, `Убийства: ${config.state.showKills ? '[ВКЛ]' : '[ВЫКЛ]'}`, () => toggleFeature('kills'), 46);
         } else {
             createKeyRow(content, 'Отображение FPS', 'fps');
             createKeyRow(content, 'Отображение PING', 'ping');
+            createKeyRow(content, 'Отображение УБИЙСТВ', 'kills');
             createKeyRow(content, 'Открыть Меню', 'menu');
         }
     }
 
     function toggleFeature(type) {
-        if (type === 'fps') {
-            config.state.showFps = !config.state.showFps;
-        } else if (type === 'ping') {
-            config.state.showPing = !config.state.showPing;
-        }
+        if (type === 'fps') config.state.showFps = !config.state.showFps;
+        else if (type === 'ping') config.state.showPing = !config.state.showPing;
+        else if (type === 'kills') config.state.showKills = !config.state.showKills;
 
         updateVisibility();
-
-        if (config.state.menuOpen) {
-            render();
-        }
+        if (config.state.menuOpen) render();
     }
 
     function createButton(parent, text, action, height) {
         const btn = document.createElement('div');
-
         Object.assign(btn.style, {
-            width: '100%',
-            height: height + 'px',
-            minHeight: height + 'px',
-            maxHeight: height + 'px',
-            flex: `0 0 ${height}px`,
-
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-
-            boxSizing: 'border-box',
-            background: '#222',
-            border: '1px solid #444',
-
-            cursor: 'pointer',
-            fontSize: '15px',
-            fontWeight: 'bold'
+            width: '100%', height: height + 'px', minHeight: height + 'px', maxHeight: height + 'px', flex: `0 0 ${height}px`,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            boxSizing: 'border-box', background: '#222', border: '1px solid #444',
+            cursor: 'pointer', fontSize: '14px', fontWeight: 'bold'
         });
-
         btn.textContent = text;
-
-        btn.onmouseenter = () => {
-            btn.style.background = '#333';
-        };
-
-        btn.onmouseleave = () => {
-            btn.style.background = '#222';
-        };
-
+        btn.onmouseenter = () => btn.style.background = '#333';
+        btn.onmouseleave = () => btn.style.background = '#222';
         btn.onclick = action;
         parent.appendChild(btn);
     }
@@ -287,48 +344,22 @@
         const row = document.createElement('div');
 
         Object.assign(row.style, {
-            width: '100%',
-            height: '36px',
-            minHeight: '36px',
-            maxHeight: '36px',
-            flex: '0 0 36px',
-
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-
-            padding: '0 9px',
-            boxSizing: 'border-box',
-
-            border: `1px solid ${
-                active ? (config.state.message ? '#f44' : '#ff0') : '#444'
-            }`,
-
-            background: active ? '#333' : '#222',
-            color: '#fff',
-
-            cursor: 'pointer',
-            fontSize: '12px'
+            width: '100%', height: '36px', minHeight: '36px', maxHeight: '36px', flex: '0 0 36px',
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: '0 9px', boxSizing: 'border-box',
+            border: `1px solid ${active ? (config.state.message ? '#f44' : '#ff0') : '#444'}`,
+            background: active ? '#333' : '#222', color: '#fff',
+            cursor: 'pointer', fontSize: '12px'
         });
 
         const labelSpan = document.createElement('span');
         labelSpan.textContent = label;
 
         const keySpan = document.createElement('span');
-
-        Object.assign(keySpan.style, {
-            color: active ? '#ff0' : '#0f0',
-            fontWeight: 'bold'
-        });
-
-        keySpan.textContent = active && config.state.message
-            ? config.state.message
-            : active
-                ? '[НАЖМИТЕ КЛАВИШУ]'
-                : `[${config.keys[type]}]`;
+        Object.assign(keySpan.style, { color: active ? '#ff0' : '#0f0', fontWeight: 'bold' });
+        keySpan.textContent = active && config.state.message ? config.state.message : active ? '[НАЖМИТЕ КЛАВИШУ]' : `[${config.keys[type]}]`;
 
         row.append(labelSpan, keySpan);
-
         row.onclick = () => {
             config.state.waitingForInput = type;
             config.state.message = '';
@@ -339,60 +370,40 @@
     }
 
     function updateVisibility() {
-        if (fpsBox) {
-            fpsBox.style.display = config.state.showFps ? 'block' : 'none';
-        }
-
-        if (pingBox) {
-            pingBox.style.display = config.state.showPing ? 'block' : 'none';
-        }
+        if (fpsBox) fpsBox.style.display = config.state.showFps ? 'block' : 'none';
+        if (pingBox) pingBox.style.display = config.state.showPing ? 'block' : 'none';
+        if (killsBox) killsBox.style.display = config.state.showKills ? 'block' : 'none';
     }
 
+    // ==========================================
+    // ВВОД И ХОТКЕИ
+    // ==========================================
     function handleKeyPress(e) {
         if (config.state.waitingForInput) {
-
             if (e.code === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                e.stopImmediatePropagation();
-
+                e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
                 config.state.waitingForInput = null;
                 config.state.message = '';
-
                 render();
                 return;
             }
 
-            if (
-                e.code === config.keys.menu &&
-                config.state.waitingForInput !== 'menu'
-            ) {
-                e.preventDefault();
-                e.stopPropagation();
-                e.stopImmediatePropagation();
-
+            if (e.code === config.keys.menu && config.state.waitingForInput !== 'menu') {
+                e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
                 config.state.waitingForInput = null;
                 config.state.message = '';
-
                 toggleMenu();
                 return;
             }
 
-            e.preventDefault();
-            e.stopPropagation();
-            e.stopImmediatePropagation();
+            e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
 
-            if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) {
-                return;
-            }
+            if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
 
             const target = config.state.waitingForInput;
             const newKey = e.code;
 
-            const conflict = Object.entries(config.keys).some(
-                ([action, value]) => action !== target && value === newKey
-            );
-
+            const conflict = Object.entries(config.keys).some(([action, value]) => action !== target && value === newKey);
             if (conflict) {
                 config.state.message = 'ЗАНЯТА!';
                 render();
@@ -400,35 +411,21 @@
             }
 
             config.keys[target] = newKey;
-
             config.state.waitingForInput = null;
             config.state.message = '';
-
             render();
             return;
         }
 
-        if (e.code === config.keys.fps) {
-            e.preventDefault();
-            toggleFeature('fps');
-
-        } else if (e.code === config.keys.ping) {
-            e.preventDefault();
-            toggleFeature('ping');
-
-        } else if (e.code === config.keys.menu) {
-            e.preventDefault();
-            toggleMenu();
-
-        } else if (e.code === 'Escape' && config.state.menuOpen) {
-            e.preventDefault();
-            toggleMenu();
-        }
+        if (e.code === config.keys.fps) { e.preventDefault(); toggleFeature('fps'); }
+        else if (e.code === config.keys.ping) { e.preventDefault(); toggleFeature('ping'); }
+        else if (e.code === config.keys.kills) { e.preventDefault(); toggleFeature('kills'); }
+        else if (e.code === config.keys.menu) { e.preventDefault(); toggleMenu(); }
+        else if (e.code === 'Escape' && config.state.menuOpen) { e.preventDefault(); toggleMenu(); }
     }
 
     function toggleMenu() {
         config.state.menuOpen = !config.state.menuOpen;
-
         menu.style.display = config.state.menuOpen ? 'flex' : 'none';
 
         if (!config.state.menuOpen) {
@@ -439,27 +436,24 @@
         }
     }
 
+    // ==========================================
+    // FPS И PING
+    // ==========================================
     function startFpsLoop(el) {
         let frames = 0;
         let lastTime = performance.now();
 
         function loop(now) {
             frames++;
-
             if (now - lastTime >= 1000) {
                 if (config.state.showFps) {
-                    el.textContent = `FPS: ${Math.round(
-                        frames * 1000 / (now - lastTime)
-                    )}`;
+                    el.textContent = `FPS: ${Math.round(frames * 1000 / (now - lastTime))}`;
                 }
-
                 frames = 0;
                 lastTime = now;
             }
-
             requestAnimationFrame(loop);
         }
-
         requestAnimationFrame(loop);
     }
 
@@ -467,9 +461,7 @@
         async function measure() {
             const controller = new AbortController();
             pingAbort = controller;
-
             const timeoutId = setTimeout(() => controller.abort(), PING_TIMEOUT);
-
             const start = performance.now();
 
             try {
@@ -479,22 +471,13 @@
                     credentials: 'omit',
                     signal: controller.signal
                 });
-
-                const rtt = performance.now() - start;
-                el.textContent = `Ping: ${Math.round(rtt)} ms`;
+                el.textContent = `Ping: ${Math.round(performance.now() - start)} ms`;
             } catch (err) {
-                if (err && err.name === 'AbortError') {
-                    el.textContent = 'Ping: timeout';
-                } else {
-                    el.textContent = 'Ping: error';
-                }
+                el.textContent = err && err.name === 'AbortError' ? 'Ping: timeout' : 'Ping: error';
             } finally {
                 clearTimeout(timeoutId);
                 pingAbort = null;
-
-                if (config.state.showPing) {
-                    pingTimer = setTimeout(measure, PING_INTERVAL);
-                }
+                if (config.state.showPing) pingTimer = setTimeout(measure, PING_INTERVAL);
             }
         }
 
@@ -505,7 +488,6 @@
             }
             measure();
         }
-
         loop();
     }
 
