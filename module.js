@@ -1,19 +1,14 @@
 (function () {
     'use strict';
 
-    // Работаем только в главном окне страницы Яндекс Игр
-    if (window.top !== window.self) return;
-    
-    // Защита от повторной инициализации
-    if (window.__ZOOM_PAGE_LOADED__) return;
-    window.__ZOOM_PAGE_LOADED__ = true;
+    if (window.top === window.self) return;
 
     const config = {
         keys: {
             fps: 'Numpad3',
             ping: 'Numpad2',
             menu: 'Numpad8',
-            zoom: 'Backquote' // Клавиша Ё / ~ по умолчанию
+            zoom: 'Backquote'   // Ё / ` — приближение камеры (удержание)
         },
         state: {
             showFps: true,
@@ -22,60 +17,26 @@
             currentTab: 'main',
             waitingForInput: null,
             message: '',
-            isZoomActive: false // Состояние зажатия клавиши зума
+            zooming: false,
+            zoomLevel: 1.0
+        },
+        zoom: {
+            step: 0.05,        // шаг изменения при удержании
+            min: 0.4,          // минимальный зум (отдаление)
+            max: 2.5,          // максимальный зум (приближение)
+            interval: 16       // мс между шагами (≈60 fps)
         }
     };
 
     const MENU_WIDTH = 280;
-    const MENU_HEIGHT = 225;
+    const MENU_HEIGHT = 190;
 
     let fpsBox;
     let pingBox;
     let menu;
-    let pageWrapper;
-    let pointerEventsObserver;
+    let zoomTimer = null;
 
     function init() {
-        // Создаем обертку для всей страницы
-        pageWrapper = document.createElement('div');
-        Object.assign(pageWrapper.style, {
-            position: 'fixed',
-            top: '0',
-            left: '0',
-            width: '100vw',
-            height: '100vh',
-            zIndex: '0',
-            transformOrigin: 'center center',
-            transition: 'transform 0.15s ease-out',
-            overflow: 'hidden',
-            pointerEvents: 'none' // Обертка сама не перехватывает клики
-        });
-
-        // Перемещаем всё содержимое body внутрь обертки
-        const bodyChildren = Array.from(document.body.children);
-        bodyChildren.forEach(child => {
-            // Не трогаем наши HUD элементы
-            if (['hud-fps', 'hud-ping', 'cheat-menu'].includes(child.id)) return;
-            pageWrapper.appendChild(child);
-        });
-
-        document.body.appendChild(pageWrapper);
-
-        // КРИТИЧЕСКОЕ ИСПРАВЛЕНИЕ: Восстанавливаем кликабельность
-        restorePointerEvents();
-        
-        // Наблюдатель за динамическим контентом (игра подгружает элементы позже)
-        pointerEventsObserver = new MutationObserver(() => {
-            restorePointerEvents();
-        });
-        
-        pointerEventsObserver.observe(pageWrapper, { 
-            childList: true, 
-            subtree: true,
-            attributes: false
-        });
-
-        // Создаем HUD поверх обертки
         fpsBox = createOverlay('FPS: --', 'left', 'hud-fps');
         pingBox = createOverlay('Ping: -- ms', 'right', 'hud-ping');
         menu = createMenu();
@@ -85,40 +46,10 @@
         startFpsLoop(fpsBox);
         startPingLoop(pingBox);
 
-        // Слушатели клавиш для логики "как в Minecraft"
-        window.addEventListener('keydown', e => handleKeyDown(e), true);
-        window.addEventListener('keyup', e => handleKeyUp(e), true);
+        window.addEventListener('keydown', e => handleKeyPress(e), true);
+        window.addEventListener('keyup', e => handleKeyRelease(e), true);
 
         updateVisibility();
-    }
-
-    // Функция восстановления pointer-events для всех элементов внутри обертки
-    function restorePointerEvents() {
-        if (!pageWrapper) return;
-        
-        // Принудительно ставим auto всем элементам внутри зум-обертки
-        // Это перебивает наследование pointer-events: none от родителя
-        const allElements = pageWrapper.querySelectorAll('*');
-        for (let i = 0; i < allElements.length; i++) {
-            const el = allElements[i];
-            // Ставим только если явно не задано иное (чтобы не ломать специфичные UI элементы игры)
-            if (!el.style.pointerEvents || el.style.pointerEvents === 'inherit') {
-                el.style.setProperty('pointer-events', 'auto', 'important');
-            }
-        }
-    }
-
-    // Применение зума при зажатии/отпускании клавиши
-    function applyZoom(active) {
-        if (!pageWrapper) return;
-        
-        config.state.isZoomActive = active;
-        pageWrapper.style.transform = active ? 'scale(1.8)' : 'scale(1)';
-        
-        // Обновляем отображение в меню, если оно открыто на главной вкладке
-        if (config.state.menuOpen && config.state.currentTab === 'main') {
-            render();
-        }
     }
 
     function createOverlay(text, side, id) {
@@ -147,7 +78,6 @@
 
     function createMenu() {
         const menuElement = document.createElement('div');
-        menuElement.id = 'cheat-menu';
 
         Object.assign(menuElement.style, {
             position: 'fixed',
@@ -155,25 +85,30 @@
             left: '50%',
             transform: 'translate(-50%, -50%)',
             zIndex: '1000000',
+
             width: MENU_WIDTH + 'px',
             height: MENU_HEIGHT + 'px',
             minWidth: MENU_WIDTH + 'px',
             maxWidth: MENU_WIDTH + 'px',
             minHeight: MENU_HEIGHT + 'px',
             maxHeight: MENU_HEIGHT + 'px',
+
             background: 'rgba(0,0,0,0.92)',
             border: '2px solid #fff',
             borderRadius: '8px',
+
             display: 'none',
             flexDirection: 'column',
             overflow: 'hidden',
             boxSizing: 'border-box',
+
             color: '#fff',
             fontFamily: 'Consolas, monospace',
             boxShadow: '0 0 15px rgba(0,0,0,0.8)'
         });
 
         const tabs = document.createElement('div');
+
         Object.assign(tabs.style, {
             display: 'flex',
             width: '100%',
@@ -207,18 +142,20 @@
 
         Object.assign(content.style, {
             width: '100%',
-            height: '185px',
-            minHeight: '185px',
-            maxHeight: '185px',
-            flex: '0 0 185px',
+            height: '150px',
+            minHeight: '150px',
+            maxHeight: '150px',
+            flex: '0 0 150px',
+
             padding: '8px 14px',
             boxSizing: 'border-box',
+
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'space-between',
             alignItems: 'stretch',
-            overflowY: 'auto',
-            overflowX: 'hidden'
+
+            overflow: 'hidden'
         });
 
         menuElement.append(tabs, content);
@@ -254,29 +191,21 @@
                 content,
                 `FPS: ${config.state.showFps ? '[ВКЛ]' : '[ВЫКЛ]'}`,
                 () => toggleFeature('fps'),
-                45
+                63
             );
 
             createButton(
                 content,
                 `Пинг: ${config.state.showPing ? '[ВКЛ]' : '[ВЫКЛ]'}`,
                 () => toggleFeature('ping'),
-                45
-            );
-
-            // Кнопка зума теперь показывает состояние зажатия, а не переключается
-            createButton(
-                content,
-                `Зум (Ё): ${config.state.isZoomActive ? '[ЗАЖАТО]' : '[ОТЖАТО]'}`,
-                () => {}, // Пустой action, так как зум управляется только удержанием
-                45
+                63
             );
 
         } else {
             createKeyRow(content, 'Отображение FPS', 'fps');
             createKeyRow(content, 'Отображение PING', 'ping');
             createKeyRow(content, 'Открыть Меню', 'menu');
-            createKeyRow(content, 'Приближение (Зум)', 'zoom');
+            createKeyRow(content, 'Приближение (удерж.)', 'zoom');
         }
     }
 
@@ -286,7 +215,6 @@
         } else if (type === 'ping') {
             config.state.showPing = !config.state.showPing;
         }
-        // Зум больше не toggles здесь, он работает через keydown/keyup
 
         updateVisibility();
 
@@ -304,26 +232,24 @@
             minHeight: height + 'px',
             maxHeight: height + 'px',
             flex: `0 0 ${height}px`,
+
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
+
             boxSizing: 'border-box',
             background: '#222',
             border: '1px solid #444',
+
             cursor: 'pointer',
-            fontSize: '14px',
+            fontSize: '15px',
             fontWeight: 'bold'
         });
 
         btn.textContent = text;
 
-        btn.onmouseenter = () => {
-            btn.style.background = '#333';
-        };
-
-        btn.onmouseleave = () => {
-            btn.style.background = '#222';
-        };
+        btn.onmouseenter = () => { btn.style.background = '#333'; };
+        btn.onmouseleave = () => { btn.style.background = '#222'; };
 
         btn.onclick = action;
         parent.appendChild(btn);
@@ -339,19 +265,23 @@
             minHeight: '36px',
             maxHeight: '36px',
             flex: '0 0 36px',
+
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+
             padding: '0 9px',
             boxSizing: 'border-box',
+
             border: `1px solid ${
                 active ? (config.state.message ? '#f44' : '#ff0') : '#444'
             }`,
+
             background: active ? '#333' : '#222',
             color: '#fff',
+
             cursor: 'pointer',
-            fontSize: '12px',
-            marginBottom: '4px'
+            fontSize: '12px'
         });
 
         const labelSpan = document.createElement('span');
@@ -385,19 +315,79 @@
         if (fpsBox) {
             fpsBox.style.display = config.state.showFps ? 'block' : 'none';
         }
-
         if (pingBox) {
             pingBox.style.display = config.state.showPing ? 'block' : 'none';
         }
     }
 
-    function handleKeyDown(e) {
-        // Логика переназначения клавиш
+    // ===== ЗУМ КАМЕРЫ =====
+    function startZoom() {
+        if (config.state.zooming) return;
+        config.state.zooming = true;
+
+        zoomTimer = setInterval(() => {
+            if (!config.state.zooming) return;
+            if (config.state.zoomLevel >= config.zoom.max) {
+                config.state.zoomLevel = config.zoom.max;
+                return;
+            }
+            config.state.zoomLevel = Math.min(
+                config.zoom.max,
+                config.state.zoomLevel + config.zoom.step
+            );
+            applyZoom();
+        }, config.zoom.interval);
+    }
+
+    function stopZoom() {
+        if (!config.state.zooming) return;
+        config.state.zooming = false;
+
+        if (zoomTimer) {
+            clearInterval(zoomTimer);
+            zoomTimer = null;
+        }
+
+        // Плавный возврат к 1.0
+        const returnTimer = setInterval(() => {
+            if (config.state.zoomLevel > 1.0) {
+                config.state.zoomLevel = Math.max(
+                    1.0,
+                    config.state.zoomLevel - config.zoom.step
+                );
+                applyZoom();
+            } else if (config.state.zoomLevel < 1.0) {
+                config.state.zoomLevel = Math.min(
+                    1.0,
+                    config.state.zoomLevel + config.zoom.step
+                );
+                applyZoom();
+            } else {
+                clearInterval(returnTimer);
+            }
+        }, config.zoom.interval);
+    }
+
+    function applyZoom() {
+        // Меняем FOV/масштаб камеры в игре через CSS-трансформацию canvas,
+        // если игра не предоставляет API. Это безопасный fallback.
+        const canvas = document.querySelector('canvas');
+        if (!canvas) return;
+
+        const z = config.state.zoomLevel;
+        canvas.style.transformOrigin = 'center center';
+        canvas.style.transform = `scale(${z})`;
+        canvas.style.transition = 'transform 0.05s linear';
+    }
+
+    // ===== ОБРАБОТКА КЛАВИШ =====
+    function handleKeyPress(e) {
         if (config.state.waitingForInput) {
             if (e.code === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
                 e.stopImmediatePropagation();
+
                 config.state.waitingForInput = null;
                 config.state.message = '';
                 render();
@@ -411,8 +401,10 @@
                 e.preventDefault();
                 e.stopPropagation();
                 e.stopImmediatePropagation();
+
                 config.state.waitingForInput = null;
                 config.state.message = '';
+
                 toggleMenu();
                 return;
             }
@@ -428,6 +420,13 @@
             const target = config.state.waitingForInput;
             const newKey = e.code;
 
+            // Нельзя назначать Escape
+            if (newKey === 'Escape') {
+                config.state.message = 'ЗАПРЕЩЕНО';
+                render();
+                return;
+            }
+
             const conflict = Object.entries(config.keys).some(
                 ([action, value]) => action !== target && value === newKey
             );
@@ -439,42 +438,41 @@
             }
 
             config.keys[target] = newKey;
+
             config.state.waitingForInput = null;
             config.state.message = '';
+
             render();
             return;
         }
 
-        // Горячие клавиши
         if (e.code === config.keys.fps) {
             e.preventDefault();
             toggleFeature('fps');
         } else if (e.code === config.keys.ping) {
             e.preventDefault();
             toggleFeature('ping');
-        } else if (e.code === config.keys.zoom) {
-            // ЗУМ: При нажатии активируем приближение
-            e.preventDefault();
-            applyZoom(true);
         } else if (e.code === config.keys.menu) {
             e.preventDefault();
             toggleMenu();
+        } else if (e.code === config.keys.zoom) {
+            e.preventDefault();
+            startZoom();
         } else if (e.code === 'Escape' && config.state.menuOpen) {
             e.preventDefault();
             toggleMenu();
         }
     }
 
-    function handleKeyUp(e) {
-        // ЗУМ: При отпускании деактивируем приближение
+    function handleKeyRelease(e) {
         if (e.code === config.keys.zoom) {
-            e.preventDefault();
-            applyZoom(false);
+            stopZoom();
         }
     }
 
     function toggleMenu() {
         config.state.menuOpen = !config.state.menuOpen;
+
         menu.style.display = config.state.menuOpen ? 'flex' : 'none';
 
         if (!config.state.menuOpen) {
@@ -491,13 +489,18 @@
 
         function loop(now) {
             frames++;
+
             if (now - lastTime >= 1000) {
                 if (config.state.showFps) {
-                    el.textContent = `FPS: ${Math.round(frames * 1000 / (now - lastTime))}`;
+                    el.textContent = `FPS: ${Math.round(
+                        frames * 1000 / (now - lastTime)
+                    )}`;
                 }
+
                 frames = 0;
                 lastTime = now;
             }
+
             requestAnimationFrame(loop);
         }
 
@@ -518,19 +521,21 @@
             const finish = () => {
                 if (finished) return;
                 finished = true;
-                el.textContent = `Ping: ${Math.round(performance.now() - start)} ms`;
+
+                el.textContent =
+                    `Ping: ${Math.round(performance.now() - start)} ms`;
+
                 setTimeout(loop, 2000);
             };
 
             img.onload = finish;
             img.onerror = finish;
-            img.src = location.origin + '/favicon.ico?' + Math.random();
+            img.src = '/favicon.ico?' + Math.random();
         }
 
         loop();
     }
 
-    // Запуск после загрузки DOM
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init, { once: true });
     } else {
