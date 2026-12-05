@@ -22,16 +22,22 @@
     const MENU_WIDTH = 280;
     const MENU_HEIGHT = 190;
 
+    const PING_INTERVAL = 2000;
+    const PING_TIMEOUT = 3000;
+
     let fpsBox;
     let pingBox;
     let menu;
+
+    let pingTimer = null;
+    let pingAbort = null;
 
     function init() {
         fpsBox = createOverlay('FPS: --', 'left', 'hud-fps');
         pingBox = createOverlay('Ping: -- ms', 'right', 'hud-ping');
         menu = createMenu();
 
-        document.body.append(fpsBox, pingBox, menu);
+        (document.body || document.documentElement).append(fpsBox, pingBox, menu);
 
         startFpsLoop(fpsBox);
         startPingLoop(pingBox);
@@ -40,7 +46,21 @@
             handleKeyPress(e);
         }, true);
 
+        window.addEventListener('pagehide', cleanup);
+
         updateVisibility();
+    }
+
+    function cleanup() {
+        if (pingTimer) {
+            clearTimeout(pingTimer);
+            pingTimer = null;
+        }
+
+        if (pingAbort) {
+            pingAbort.abort();
+            pingAbort = null;
+        }
     }
 
     function createOverlay(text, side, id) {
@@ -110,10 +130,15 @@
             boxSizing: 'border-box'
         });
 
-        tabs.innerHTML = `
-            <div id="t-main">Главная</div>
-            <div id="t-keys">Клавиши</div>
-        `;
+        const tabMain = document.createElement('div');
+        tabMain.id = 't-main';
+        tabMain.textContent = 'Главная';
+
+        const tabKeys = document.createElement('div');
+        tabKeys.id = 't-keys';
+        tabKeys.textContent = 'Клавиши';
+
+        tabs.append(tabMain, tabKeys);
 
         tabs.querySelectorAll('div').forEach(tab => {
             Object.assign(tab.style, {
@@ -146,16 +171,17 @@
             justifyContent: 'space-between',
             alignItems: 'stretch',
 
-            overflow: 'hidden'
+            overflowY: 'auto',
+            overflowX: 'hidden'
         });
 
         menuElement.append(tabs, content);
 
-        tabs.querySelector('#t-main').onclick = () => {
+        tabMain.onclick = () => {
             switchTab('main');
         };
 
-        tabs.querySelector('#t-keys').onclick = () => {
+        tabKeys.onclick = () => {
             switchTab('keys');
         };
 
@@ -165,6 +191,7 @@
     function switchTab(tab) {
         config.state.currentTab = tab;
         config.state.message = '';
+        config.state.waitingForInput = null;
 
         const main = menu.querySelector('#t-main');
         const keys = menu.querySelector('#t-keys');
@@ -204,8 +231,6 @@
         }
     }
 
-    // Единая функция переключения FPS и Ping
-    // Используется и меню, и горячими клавишами
     function toggleFeature(type) {
         if (type === 'fps') {
             config.state.showFps = !config.state.showFps;
@@ -326,7 +351,6 @@
     function handleKeyPress(e) {
         if (config.state.waitingForInput) {
 
-            // Escape отменяет переназначение
             if (e.code === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
@@ -339,7 +363,6 @@
                 return;
             }
 
-            // Клавиша меню закрывает меню во время переназначения
             if (
                 e.code === config.keys.menu &&
                 config.state.waitingForInput !== 'menu'
@@ -366,7 +389,6 @@
             const target = config.state.waitingForInput;
             const newKey = e.code;
 
-            // Проверяем, занята ли клавиша
             const conflict = Object.entries(config.keys).some(
                 ([action, value]) => action !== target && value === newKey
             );
@@ -377,7 +399,6 @@
                 return;
             }
 
-            // Назначаем только свободную клавишу
             config.keys[target] = newKey;
 
             config.state.waitingForInput = null;
@@ -387,8 +408,6 @@
             return;
         }
 
-        // Горячие клавиши используют ту же функцию,
-        // что и кнопки в меню
         if (e.code === config.keys.fps) {
             e.preventDefault();
             toggleFeature('fps');
@@ -445,29 +464,46 @@
     }
 
     function startPingLoop(el) {
-        function loop() {
-            if (!config.state.showPing) {
-                setTimeout(loop, 2000);
-                return;
-            }
+        async function measure() {
+            const controller = new AbortController();
+            pingAbort = controller;
+
+            const timeoutId = setTimeout(() => controller.abort(), PING_TIMEOUT);
 
             const start = performance.now();
-            const img = new Image();
-            let finished = false;
 
-            const finish = () => {
-                if (finished) return;
-                finished = true;
+            try {
+                await fetch(location.href, {
+                    method: 'HEAD',
+                    cache: 'no-store',
+                    credentials: 'omit',
+                    signal: controller.signal
+                });
 
-                el.textContent =
-                    `Ping: ${Math.round(performance.now() - start)} ms`;
+                const rtt = performance.now() - start;
+                el.textContent = `Ping: ${Math.round(rtt)} ms`;
+            } catch (err) {
+                if (err && err.name === 'AbortError') {
+                    el.textContent = 'Ping: timeout';
+                } else {
+                    el.textContent = 'Ping: error';
+                }
+            } finally {
+                clearTimeout(timeoutId);
+                pingAbort = null;
 
-                setTimeout(loop, 2000);
-            };
+                if (config.state.showPing) {
+                    pingTimer = setTimeout(measure, PING_INTERVAL);
+                }
+            }
+        }
 
-            img.onload = finish;
-            img.onerror = finish;
-            img.src = '/favicon.ico?' + Math.random();
+        function loop() {
+            if (!config.state.showPing) {
+                pingTimer = setTimeout(loop, PING_INTERVAL);
+                return;
+            }
+            measure();
         }
 
         loop();
