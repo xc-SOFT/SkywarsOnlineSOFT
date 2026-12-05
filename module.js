@@ -8,7 +8,7 @@
             fps: 'Numpad3',
             ping: 'Numpad2',
             menu: 'Numpad8',
-            zoom: 'Backquote'   // Ё / ` — приближение камеры (удержание)
+            zoom: 'Backquote'
         },
         state: {
             showFps: true,
@@ -322,7 +322,7 @@
         }
     }
 
-    // ===== ЗУМ КАМЕРЫ =====
+    // ===== ЗУМ ВСЕГО ОКНА ИГРЫ =====
     function startZoom() {
         zoomTarget = ZOOM.max;
         if (!zoomRaf) zoomLoop();
@@ -348,13 +348,14 @@
     }
 
     function applyZoom(z) {
-        const canvas = document.querySelector('canvas');
-        if (!canvas) return;
+        const root = document.documentElement;
+        if (!root) return;
 
-        canvas.style.transition = 'none';
-        canvas.style.transformOrigin = 'center center';
-        canvas.style.transform = `scale(${z})`;
-        canvas.style.willChange = 'transform';
+        root.style.transition = 'none';
+        root.style.transformOrigin = 'center center';
+        root.style.transform = `scale(${z})`;
+        root.style.willChange = 'transform';
+        root.style.overflow = 'hidden';
     }
 
     // ===== ОБРАБОТКА КЛАВИШ =====
