@@ -16,17 +16,20 @@
             menuOpen: false,
             currentTab: 'main',
             waitingForInput: null,
-            message: '',
-            zooming: false,
-            zoomLevel: 1.0
-        },
-        zoom: {
-            step: 0.05,        // шаг изменения при удержании
-            min: 0.4,          // минимальный зум (отдаление)
-            max: 2.5,          // максимальный зум (приближение)
-            interval: 16       // мс между шагами (≈60 fps)
+            message: ''
         }
     };
+
+    const ZOOM = {
+        max: 3.0,
+        min: 1.0,
+        speed: 8.0,
+        returnSpeed: 10.0
+    };
+
+    let zoomTarget = 1.0;
+    let zoomCurrent = 1.0;
+    let zoomRaf = null;
 
     const MENU_WIDTH = 280;
     const MENU_HEIGHT = 190;
@@ -34,7 +37,6 @@
     let fpsBox;
     let pingBox;
     let menu;
-    let zoomTimer = null;
 
     function init() {
         fpsBox = createOverlay('FPS: --', 'left', 'hud-fps');
@@ -322,62 +324,37 @@
 
     // ===== ЗУМ КАМЕРЫ =====
     function startZoom() {
-        if (config.state.zooming) return;
-        config.state.zooming = true;
-
-        zoomTimer = setInterval(() => {
-            if (!config.state.zooming) return;
-            if (config.state.zoomLevel >= config.zoom.max) {
-                config.state.zoomLevel = config.zoom.max;
-                return;
-            }
-            config.state.zoomLevel = Math.min(
-                config.zoom.max,
-                config.state.zoomLevel + config.zoom.step
-            );
-            applyZoom();
-        }, config.zoom.interval);
+        zoomTarget = ZOOM.max;
+        if (!zoomRaf) zoomLoop();
     }
 
     function stopZoom() {
-        if (!config.state.zooming) return;
-        config.state.zooming = false;
-
-        if (zoomTimer) {
-            clearInterval(zoomTimer);
-            zoomTimer = null;
-        }
-
-        // Плавный возврат к 1.0
-        const returnTimer = setInterval(() => {
-            if (config.state.zoomLevel > 1.0) {
-                config.state.zoomLevel = Math.max(
-                    1.0,
-                    config.state.zoomLevel - config.zoom.step
-                );
-                applyZoom();
-            } else if (config.state.zoomLevel < 1.0) {
-                config.state.zoomLevel = Math.min(
-                    1.0,
-                    config.state.zoomLevel + config.zoom.step
-                );
-                applyZoom();
-            } else {
-                clearInterval(returnTimer);
-            }
-        }, config.zoom.interval);
+        zoomTarget = ZOOM.min;
     }
 
-    function applyZoom() {
-        // Меняем FOV/масштаб камеры в игре через CSS-трансформацию canvas,
-        // если игра не предоставляет API. Это безопасный fallback.
+    function zoomLoop() {
+        const diff = zoomTarget - zoomCurrent;
+
+        if (Math.abs(diff) > 0.001) {
+            const speed = diff > 0 ? ZOOM.speed : ZOOM.returnSpeed;
+            zoomCurrent += diff * Math.min(1, speed * 0.016);
+            applyZoom(zoomCurrent);
+            zoomRaf = requestAnimationFrame(zoomLoop);
+        } else {
+            zoomCurrent = zoomTarget;
+            applyZoom(zoomCurrent);
+            zoomRaf = null;
+        }
+    }
+
+    function applyZoom(z) {
         const canvas = document.querySelector('canvas');
         if (!canvas) return;
 
-        const z = config.state.zoomLevel;
+        canvas.style.transition = 'none';
         canvas.style.transformOrigin = 'center center';
         canvas.style.transform = `scale(${z})`;
-        canvas.style.transition = 'transform 0.05s linear';
+        canvas.style.willChange = 'transform';
     }
 
     // ===== ОБРАБОТКА КЛАВИШ =====
@@ -420,7 +397,6 @@
             const target = config.state.waitingForInput;
             const newKey = e.code;
 
-            // Нельзя назначать Escape
             if (newKey === 'Escape') {
                 config.state.message = 'ЗАПРЕЩЕНО';
                 render();
