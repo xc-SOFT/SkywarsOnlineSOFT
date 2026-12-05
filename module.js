@@ -21,15 +21,16 @@
     };
 
     const ZOOM = {
-        max: 3.0,
+        max: 2.5,
         min: 1.0,
-        speed: 8.0,
-        returnSpeed: 10.0
+        speed: 10.0,
+        returnSpeed: 12.0
     };
 
     let zoomTarget = 1.0;
     let zoomCurrent = 1.0;
     let zoomRaf = null;
+    let zoomCanvas = null;
 
     const MENU_WIDTH = 280;
     const MENU_HEIGHT = 190;
@@ -322,10 +323,32 @@
         }
     }
 
-    // ===== ЗУМ ВСЕГО ОКНА ИГРЫ =====
+    // ===== ЗУМ ОКНА ИГРЫ =====
+    function getGameCanvas() {
+        const canvases = [...document.querySelectorAll('canvas')];
+        if (!canvases.length) return null;
+
+        let best = canvases[0];
+        let bestArea = 0;
+
+        for (const c of canvases) {
+            const r = c.getBoundingClientRect();
+            const area = r.width * r.height;
+            if (area > bestArea) {
+                bestArea = area;
+                best = c;
+            }
+        }
+
+        return best;
+    }
+
     function startZoom() {
         zoomTarget = ZOOM.max;
-        if (!zoomRaf) zoomLoop();
+        if (!zoomRaf) {
+            zoomCanvas = getGameCanvas();
+            zoomLoop();
+        }
     }
 
     function stopZoom() {
@@ -348,14 +371,19 @@
     }
 
     function applyZoom(z) {
-        const root = document.documentElement;
-        if (!root) return;
+        if (!zoomCanvas || !zoomCanvas.isConnected) {
+            zoomCanvas = getGameCanvas();
+        }
+        if (!zoomCanvas) return;
 
-        root.style.transition = 'none';
-        root.style.transformOrigin = 'center center';
-        root.style.transform = `scale(${z})`;
-        root.style.willChange = 'transform';
-        root.style.overflow = 'hidden';
+        if (!zoomCanvas.dataset.zoomPrepared) {
+            zoomCanvas.dataset.zoomPrepared = '1';
+            zoomCanvas.style.transformOrigin = 'center center';
+            zoomCanvas.style.willChange = 'transform';
+            zoomCanvas.style.transition = 'none';
+        }
+
+        zoomCanvas.style.transform = `scale(${z})`;
     }
 
     // ===== ОБРАБОТКА КЛАВИШ =====
