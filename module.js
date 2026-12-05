@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Yandex Games FPS and Ping
 // @namespace    YandexGamesFPSandPING
-// @version      3.1
-// @description  Yandex Games FPS, Ping, Zoom страницы, Menu
+// @version      3.2
+// @description  Yandex Games FPS, Ping, Zoom iframe, Menu
 // @match        *://*/*
 // @allFrames    true
 // @grant        none
@@ -14,41 +14,67 @@
 
     const IS_TOP = window.top === window.self;
 
-    // ===== РЕЖИМ 1: ГЛАВНОЕ ОКНО (страница Яндекс Игр) =====
+    // ===== РЕЖИМ 1: ГЛАВНОЕ ОКНО — зум iframe игры =====
     if (IS_TOP) {
-        let referrer;
+        let url;
         try {
-            referrer = new URL(location.href);
+            url = new URL(location.href);
         } catch (e) {
             return;
         }
 
         const isYandexGames =
-            (referrer.hostname === 'yandex.ru' ||
-             referrer.hostname.endsWith('.yandex.ru') ||
-             referrer.hostname === 'yandex.com' ||
-             referrer.hostname.endsWith('.yandex.com')) &&
-            referrer.pathname.startsWith('/games/');
+            (url.hostname === 'yandex.ru' ||
+             url.hostname.endsWith('.yandex.ru') ||
+             url.hostname === 'yandex.com' ||
+             url.hostname.endsWith('.yandex.com')) &&
+            url.pathname.startsWith('/games/');
 
         if (!isYandexGames) return;
 
         if (window.__PAGE_ZOOM_LOADED__) return;
         window.__PAGE_ZOOM_LOADED__ = true;
 
-        const ZOOM_KEY = 'Backquote'; // Ё
+        const ZOOM_KEY = 'Backquote';
         const ZOOM = { max: 2.0, min: 1.0, speed: 10.0, returnSpeed: 12.0 };
         let target = 1.0;
         let current = 1.0;
         let raf = null;
+        let gameFrame = null;
+
+        function getGameIframe() {
+            const frames = [...document.querySelectorAll('iframe')];
+            if (!frames.length) return null;
+
+            let best = frames[0];
+            let bestArea = 0;
+
+            for (const f of frames) {
+                const r = f.getBoundingClientRect();
+                const area = r.width * r.height;
+                if (area > bestArea) {
+                    bestArea = area;
+                    best = f;
+                }
+            }
+
+            return best;
+        }
 
         function apply(z) {
-            // Масштабируем весь документ страницы Яндекс Игр
-            const root = document.documentElement;
-            root.style.transition = 'none';
-            root.style.transformOrigin = 'center center';
-            root.style.transform = `scale(${z})`;
-            root.style.willChange = 'transform';
-            root.style.overflow = 'hidden';
+            if (!gameFrame || !gameFrame.isConnected) {
+                gameFrame = getGameIframe();
+            }
+            if (!gameFrame) return;
+
+            if (!gameFrame.dataset.zoomPrepared) {
+                gameFrame.dataset.zoomPrepared = '1';
+                gameFrame.style.transformOrigin = 'center center';
+                gameFrame.style.willChange = 'transform';
+                gameFrame.style.transition = 'none';
+            }
+
+            gameFrame.style.transform = `scale(${z})`;
         }
 
         function loop() {
@@ -69,7 +95,10 @@
             if (e.code === ZOOM_KEY) {
                 e.preventDefault();
                 target = ZOOM.max;
-                if (!raf) loop();
+                if (!raf) {
+                    gameFrame = getGameIframe();
+                    loop();
+                }
             }
         }, true);
 
@@ -82,7 +111,7 @@
         return;
     }
 
-    // ===== РЕЖИМ 2: IFRAME (игра) — только FPS/Ping/Menu =====
+    // ===== РЕЖИМ 2: IFRAME — FPS/Ping/Menu =====
     let referrer;
     try {
         referrer = new URL(document.referrer);
